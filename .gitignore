@@ -1,8 +1,34 @@
+# Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
+crash.log
+crash.*.log
 terraform.tfvars
+*.tfvars
+
+# SSH keys
 *.pem
+*.key
+id_rsa
+id_rsa.pub
+id_ed25519
+id_ed25519.pub
+
+# Environment files
 .env
 .env.*
+!.env.example
+
+# Node.js
 node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Ansible
+*.retry
+
+# OS files
+.DS_Store
+Thumbs.db
