@@ -1,0 +1,19 @@
+---
+- name: Configure TravelMemory servers
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install common packages
+      apt:
+        name:
+          - curl
+          - git
+          - unzip
+          - vim
+        state: present

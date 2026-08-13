@@ -1,0 +1,90 @@
+---
+- name: Configure MongoDB Server
+  hosts: mongo
+  become: true
+  gather_facts: true
+
+  tasks:
+
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - gnupg
+          - curl
+          - python3-pymongo
+        state: present
+        update_cache: true
+
+    - name: Download MongoDB GPG key
+      ansible.builtin.get_url:
+        url: https://pgp.mongodb.com/server-8.0.asc
+        dest: /tmp/mongodb-server-8.0.asc
+        mode: '0644'
+
+    - name: Convert MongoDB GPG key
+      ansible.builtin.command:
+        cmd: >
+          gpg --dearmor
+          --output /usr/share/keyrings/mongodb-server-8.0.gpg
+          /tmp/mongodb-server-8.0.asc
+      args:
+        creates: /usr/share/keyrings/mongodb-server-8.0.gpg
+
+    - name: Add MongoDB repository
+      ansible.builtin.apt_repository:
+        repo: "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse"
+        filename: mongodb-org-8.0
+        state: present
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install MongoDB Community Edition
+      ansible.builtin.apt:
+        name: mongodb-org
+        state: present
+
+    - name: Configure MongoDB bind IP
+      ansible.builtin.lineinfile:
+        path: /etc/mongod.conf
+        regexp: '^  bindIp:'
+        line: "  bindIp: 127.0.0.1,10.0.2.48"
+        backup: true
+      notify: Restart MongoDB
+
+    - name: Enable MongoDB authorization
+      ansible.builtin.blockinfile:
+        path: /etc/mongod.conf
+        marker: "# {mark} ANSIBLE MANAGED AUTHORIZATION"
+        block: |
+          security:
+            authorization: enabled
+      notify: Restart MongoDB
+
+    - name: Enable MongoDB service
+      ansible.builtin.systemd:
+        name: mongod
+        enabled: true
+
+    - name: Start MongoDB service
+      ansible.builtin.systemd:
+        name: mongod
+        state: started
+
+    - name: Create application database user
+      community.mongodb.mongodb_user:
+        database: "{{ mongo_database }}"
+        name: "{{ mongo_username }}"
+        password: "{{ mongo_password }}"
+        roles:
+          - db: "{{ mongo_database }}"
+            role: readWrite
+        state: present
+
+  handlers:
+
+    - name: Restart MongoDB
+      ansible.builtin.systemd:
+        name: mongod
+        state: restarted

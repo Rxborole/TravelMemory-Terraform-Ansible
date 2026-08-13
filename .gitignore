@@ -28,6 +28,8 @@ yarn-error.log*
 
 # Ansible
 *.retry
+.vault_pass
+group_vars/
 
 # OS files
 .DS_Store

@@ -1,0 +1,335 @@
+---
+- name: Deploy TravelMemory Web Application
+  hosts: web
+  become: true
+  gather_facts: true
+
+  vars:
+    app_root: /opt/travelmemory
+    repo_url: "https://github.com/UnpredictablePrashant/TravelMemory.git"
+
+    backend_dir: /opt/travelmemory/backend
+    frontend_dir: /opt/travelmemory/frontend
+
+    backend_port: 3001
+
+    # Frontend will call the backend through nginx.
+    backend_url: "http://{{ ansible_host }}/api"
+
+  tasks:
+
+    # ---------------------------------------------------------
+    # 1. BASE PACKAGES
+    # ---------------------------------------------------------
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - git
+          - curl
+          - nginx
+          - build-essential
+        state: present
+
+    # ---------------------------------------------------------
+    # 2. NODE.JS 20
+    # ---------------------------------------------------------
+
+    - name: Download NodeSource setup script
+      ansible.builtin.get_url:
+        url: https://deb.nodesource.com/setup_20.x
+        dest: /tmp/setup-node20.sh
+        mode: "0755"
+
+    - name: Configure NodeSource repository
+      ansible.builtin.command:
+        cmd: /tmp/setup-node20.sh
+        creates: /etc/apt/sources.list.d/nodesource.list
+
+    - name: Install Node.js
+      ansible.builtin.apt:
+        name: nodejs
+        state: present
+        update_cache: true
+
+    # ---------------------------------------------------------
+    # 3. VERIFY NODE / NPM
+    # ---------------------------------------------------------
+
+    - name: Get Node.js version
+      ansible.builtin.command:
+        cmd: node --version
+      register: node_version
+      changed_when: false
+
+    - name: Get npm version
+      ansible.builtin.command:
+        cmd: npm --version
+      register: npm_version
+      changed_when: false
+
+    - name: Show Node.js version
+      ansible.builtin.debug:
+        msg: "Node.js: {{ node_version.stdout }}"
+
+    - name: Show npm version
+      ansible.builtin.debug:
+        msg: "npm: {{ npm_version.stdout }}"
+
+    # ---------------------------------------------------------
+    # 4. PM2
+    # ---------------------------------------------------------
+
+    - name: Install PM2
+      community.general.npm:
+        name: pm2
+        global: true
+        state: present
+
+    - name: Get PM2 version
+      ansible.builtin.command:
+        cmd: pm2 --version
+      register: pm2_version
+      changed_when: false
+
+    - name: Show PM2 version
+      ansible.builtin.debug:
+        msg: "PM2: {{ pm2_version.stdout }}"
+
+    # ---------------------------------------------------------
+    # 5. CLEAN OLD APPLICATION
+    # ---------------------------------------------------------
+
+    - name: Remove previous TravelMemory directory
+      ansible.builtin.file:
+        path: "{{ app_root }}"
+        state: absent
+
+    - name: Create TravelMemory parent directory
+      ansible.builtin.file:
+        path: "{{ app_root }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+
+    # ---------------------------------------------------------
+    # 6. CLONE APPLICATION
+    # ---------------------------------------------------------
+
+    - name: Clone TravelMemory repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_root }}"
+        version: main
+        force: true
+      become_user: ubuntu
+
+    # ---------------------------------------------------------
+    # 7. BACKEND .ENV
+    # ---------------------------------------------------------
+
+    - name: Create backend environment file
+      ansible.builtin.copy:
+        dest: "{{ backend_dir }}/.env"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+        content: |
+          MONGO_URI=mongodb://{{ mongo_username }}:{{ mongo_password }}@10.0.2.48:27017/{{ mongo_database }}?authSource={{ mongo_database }}
+          PORT={{ backend_port }}
+      no_log: true
+
+    # ---------------------------------------------------------
+    # 8. BACKEND DEPENDENCIES
+    # ---------------------------------------------------------
+
+    - name: Install backend dependencies
+      ansible.builtin.command:
+        cmd: npm install
+        chdir: "{{ backend_dir }}"
+      become_user: ubuntu
+
+    # ---------------------------------------------------------
+    # 9. FRONTEND .ENV
+    # ---------------------------------------------------------
+
+    - name: Create frontend environment file
+      ansible.builtin.copy:
+        dest: "{{ frontend_dir }}/.env"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0644"
+        content: |
+          REACT_APP_BACKEND_URL={{ backend_url }}
+
+    # ---------------------------------------------------------
+    # 10. FRONTEND DEPENDENCIES
+    # ---------------------------------------------------------
+
+    - name: Install frontend dependencies
+      ansible.builtin.command:
+        cmd: npm install
+        chdir: "{{ frontend_dir }}"
+      become_user: ubuntu
+
+    # ---------------------------------------------------------
+    # 11. BUILD FRONTEND
+    # ---------------------------------------------------------
+
+    - name: Build React frontend
+      ansible.builtin.command:
+        cmd: npm run build
+        chdir: "{{ frontend_dir }}"
+      become_user: ubuntu
+
+    # ---------------------------------------------------------
+    # 12. NGINX CONFIGURATION
+    # ---------------------------------------------------------
+
+    - name: Remove default nginx site
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+
+    - name: Create TravelMemory nginx configuration
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/travelmemory
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          server {
+              listen 80;
+              listen [::]:80;
+
+              server_name _;
+
+              root {{ frontend_dir }}/build;
+              index index.html;
+
+              # React frontend
+              location / {
+                  try_files $uri $uri/ /index.html;
+              }
+
+              # Node.js backend
+              location /api/ {
+                  proxy_pass http://127.0.0.1:{{ backend_port }}/;
+                  proxy_http_version 1.1;
+
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header X-Forwarded-Proto $scheme;
+              }
+
+              # Direct health endpoint
+              location /hello {
+                  proxy_pass http://127.0.0.1:{{ backend_port }}/hello;
+                  proxy_http_version 1.1;
+
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header X-Forwarded-Proto $scheme;
+              }
+          }
+
+    - name: Enable TravelMemory nginx site
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/travelmemory
+        dest: /etc/nginx/sites-enabled/travelmemory
+        state: link
+        force: true
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        cmd: nginx -t
+      changed_when: false
+
+    - name: Enable and restart nginx
+      ansible.builtin.systemd:
+        name: nginx
+        enabled: true
+        state: restarted
+
+    # ---------------------------------------------------------
+    # 13. START BACKEND WITH PM2 AS UBUNTU
+    # ---------------------------------------------------------
+
+    - name: Remove previous PM2 TravelMemory process
+      ansible.builtin.command:
+        cmd: pm2 delete travelmemory-backend
+      become_user: ubuntu
+      failed_when: false
+      changed_when: false
+
+    - name: Start TravelMemory backend with PM2
+      ansible.builtin.command:
+        cmd: pm2 start index.js --name travelmemory-backend
+        chdir: "{{ backend_dir }}"
+      become_user: ubuntu
+
+    - name: Save PM2 process list
+      ansible.builtin.command:
+        cmd: pm2 save
+      become_user: ubuntu
+
+    # ---------------------------------------------------------
+    # 14. PM2 STARTUP
+    # ---------------------------------------------------------
+
+    - name: Generate PM2 startup command
+      ansible.builtin.command:
+        cmd: pm2 startup systemd -u ubuntu --hp /home/ubuntu
+      become_user: ubuntu
+      register: pm2_startup
+      changed_when: false
+      failed_when: pm2_startup.rc not in [0, 1]
+
+    - name: Extract PM2 startup command
+      ansible.builtin.set_fact:
+        pm2_startup_command: >-
+          {{
+            pm2_startup.stdout_lines
+            | select('match', '^sudo')
+            | list
+            | first
+            | default('')
+          }}
+
+    - name: Execute PM2 startup command
+      ansible.builtin.command:
+        cmd: "{{ pm2_startup_command }}"
+      when: pm2_startup_command | length > 0
+
+    # ---------------------------------------------------------
+    # 15. VERIFY BACKEND
+    # ---------------------------------------------------------
+
+    - name: Verify backend process
+      ansible.builtin.command:
+        cmd: pm2 jlist
+      become_user: ubuntu
+      register: pm2_processes
+      changed_when: false
+
+    - name: Show PM2 processes
+      ansible.builtin.debug:
+        var: pm2_processes.stdout
+
+    - name: Verify backend port
+      ansible.builtin.command:
+        cmd: ss -lntp
+      register: listening_ports
+      changed_when: false
+
+    - name: Show listening ports
+      ansible.builtin.debug:
+        var: listening_ports.stdout

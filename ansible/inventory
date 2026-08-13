@@ -1,0 +1,9 @@
+[web]
+web-server ansible_host=13.127.239.13
+
+[mongo]
+mongo-server ansible_host=10.0.2.48 ansible_ssh_common_args='-o ProxyCommand="ssh -i /home/ubuntu/.ssh/Ansibel_terrform_Server.pem -W %h:%p ubuntu@13.127.239.13"'
+
+[all:vars]
+ansible_user=ubuntu
+ansible_ssh_private_key_file=/home/ubuntu/.ssh/Ansibel_terrform_Server.pem
